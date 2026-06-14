@@ -1,0 +1,237 @@
+import numpy as np
+import pandas as pd
+import matplotlib.pyplot as plt
+import seaborn as sns
+from sklearn.model_selection import train_test_split
+from sklearn.preprocessing import LabelEncoder, StandardScaler
+from sklearn.linear_model import LogisticRegression
+from sklearn.tree import DecisionTreeClassifier
+from sklearn.metrics import (accuracy_score, classification_report,
+                             confusion_matrix, ConfusionMatrixDisplay)
+import warnings
+warnings.filterwarnings('ignore')
+
+
+# ─────────────────────────────────────────────
+# 1. Load / Generate Dataset
+# ─────────────────────────────────────────────
+
+def load_data():
+    """
+    Try to load the real UCI Student Performance dataset (student-mat.csv).
+    If not found, generate a realistic synthetic dataset for demonstration.
+    Download real data from:
+    https://archive.ics.uci.edu/ml/datasets/Student+Performance
+    """
+    try:
+        df = pd.read_csv('student-mat.csv', sep=';')
+        print("✅ Loaded real UCI Student Performance dataset.")
+
+        # Create a binary pass/fail label: G3 >= 10 → Pass
+        df['pass'] = (df['G3'] >= 10).astype(int)
+
+        # Select relevant features
+        features = ['age', 'studytime', 'failures', 'absences',
+                    'Medu', 'Fedu', 'G1', 'G2']
+        df = df[features + ['pass']].dropna()
+        return df, 'pass'
+
+    except FileNotFoundError:
+        print("⚠️  student-mat.csv not found → using synthetic dataset.\n"
+              "    Download real data from UCI for best results.")
+        return generate_synthetic_data()
+
+
+def generate_synthetic_data(n=500, seed=42):
+    np.random.seed(seed)
+    age         = np.random.randint(15, 22, n)
+    studytime   = np.random.randint(1, 5, n)      # 1-4 hours
+    failures    = np.random.randint(0, 4, n)
+    absences    = np.random.randint(0, 30, n)
+    medu        = np.random.randint(0, 5, n)       # mother's education
+    fedu        = np.random.randint(0, 5, n)       # father's education
+    g1          = np.random.randint(4, 20, n)      # 1st period grade
+    g2          = np.random.randint(4, 20, n)      # 2nd period grade
+
+    # Simulate final grade influenced by features
+    g3_score = (g1 * 0.3 + g2 * 0.4
+                + studytime * 1.5 - failures * 2
+                - absences * 0.1 + medu * 0.3
+                + np.random.normal(0, 1.5, n))
+    passed = (g3_score >= 10).astype(int)
+
+    df = pd.DataFrame({
+        'age': age, 'studytime': studytime, 'failures': failures,
+        'absences': absences, 'Medu': medu, 'Fedu': fedu,
+        'G1': g1, 'G2': g2, 'pass': passed
+    })
+    return df, 'pass'
+
+
+# ─────────────────────────────────────────────
+# 2. Exploratory Data Analysis
+# ─────────────────────────────────────────────
+
+def eda(df, target):
+    print("\n" + "="*50)
+    print("EXPLORATORY DATA ANALYSIS")
+    print("="*50)
+    print(f"\nShape : {df.shape}")
+    print(f"\nClass distribution:\n{df[target].value_counts()}")
+    print(f"\nMissing values:\n{df.isnull().sum()}")
+    print(f"\nDescriptive stats:\n{df.describe().round(2)}")
+
+    fig, axes = plt.subplots(2, 2, figsize=(12, 8))
+    fig.suptitle('Student Performance – EDA', fontsize=14, fontweight='bold')
+
+    # Pass/Fail distribution
+    df[target].value_counts().plot(kind='bar', ax=axes[0, 0],
+                                   color=['#e74c3c', '#2ecc71'], edgecolor='black')
+    axes[0, 0].set_title('Pass / Fail Distribution')
+    axes[0, 0].set_xticklabels(['Fail (0)', 'Pass (1)'], rotation=0)
+    axes[0, 0].set_ylabel('Count')
+
+    # Study time vs pass
+    df.groupby('studytime')[target].mean().plot(kind='bar', ax=axes[0, 1],
+                                                color='#3498db', edgecolor='black')
+    axes[0, 1].set_title('Pass Rate by Study Time (hrs/week)')
+    axes[0, 1].set_ylabel('Pass Rate')
+    axes[0, 1].set_xticklabels(['<2', '2-5', '5-10', '>10'], rotation=0)
+
+    # Absences vs pass
+    df.boxplot(column='absences', by=target, ax=axes[1, 0])
+    axes[1, 0].set_title('Absences by Result')
+    axes[1, 0].set_xlabel('Pass (0=Fail, 1=Pass)')
+    plt.sca(axes[1, 0])
+    plt.title('Absences by Result')
+
+    # Correlation heatmap
+    corr = df.corr()
+    sns.heatmap(corr, annot=True, fmt='.2f', cmap='coolwarm',
+                ax=axes[1, 1], linewidths=0.5)
+    axes[1, 1].set_title('Feature Correlation Heatmap')
+
+    plt.tight_layout()
+    plt.savefig('eda_plots.png', dpi=150, bbox_inches='tight')
+    plt.show()
+    print("\n✅ EDA plots saved as 'eda_plots.png'")
+
+
+# ─────────────────────────────────────────────
+# 3. Preprocessing
+# ─────────────────────────────────────────────
+
+def preprocess(df, target):
+    X = df.drop(columns=[target])
+    y = df[target]
+
+    scaler = StandardScaler()
+    X_scaled = scaler.fit_transform(X)
+
+    X_train, X_test, y_train, y_test = train_test_split(
+        X_scaled, y, test_size=0.2, random_state=42, stratify=y)
+
+    print(f"\nTrain size: {X_train.shape[0]}  |  Test size: {X_test.shape[0]}")
+    return X_train, X_test, y_train, y_test, X.columns.tolist()
+
+
+# ─────────────────────────────────────────────
+# 4. Model Training & Evaluation
+# ─────────────────────────────────────────────
+
+def train_and_evaluate(X_train, X_test, y_train, y_test, feature_names):
+    models = {
+        'Logistic Regression': LogisticRegression(max_iter=1000, random_state=42),
+        'Decision Tree':       DecisionTreeClassifier(max_depth=5, random_state=42)
+    }
+
+    results = {}
+    for name, model in models.items():
+        model.fit(X_train, y_train)
+        preds = model.predict(X_test)
+        acc   = accuracy_score(y_test, preds)
+        results[name] = {'model': model, 'preds': preds, 'accuracy': acc}
+
+        print("\n" + "="*50)
+        print(f"MODEL: {name}")
+        print("="*50)
+        print(f"Accuracy : {acc*100:.2f}%")
+        print("\nClassification Report:")
+        print(classification_report(y_test, preds,
+                                    target_names=['Fail', 'Pass']))
+
+    # Plot confusion matrices
+    fig, axes = plt.subplots(1, 2, figsize=(12, 4))
+    for ax, (name, res) in zip(axes, results.items()):
+        cm = confusion_matrix(y_test, res['preds'])
+        ConfusionMatrixDisplay(cm, display_labels=['Fail', 'Pass']).plot(ax=ax, cmap='Blues')
+        ax.set_title(f'{name}\nAccuracy: {res["accuracy"]*100:.2f}%')
+    plt.tight_layout()
+    plt.savefig('confusion_matrices.png', dpi=150, bbox_inches='tight')
+    plt.show()
+    print("\n✅ Confusion matrices saved as 'confusion_matrices.png'")
+
+    # Feature importance from Decision Tree
+    dt_model = results['Decision Tree']['model']
+    importances = dt_model.feature_importances_
+    feat_df = pd.DataFrame({'Feature': feature_names,
+                             'Importance': importances}).sort_values('Importance', ascending=True)
+
+    plt.figure(figsize=(8, 5))
+    plt.barh(feat_df['Feature'], feat_df['Importance'], color='#9b59b6', edgecolor='black')
+    plt.title('Feature Importances – Decision Tree')
+    plt.xlabel('Importance Score')
+    plt.tight_layout()
+    plt.savefig('feature_importance.png', dpi=150, bbox_inches='tight')
+    plt.show()
+    print("✅ Feature importance plot saved as 'feature_importance.png'")
+
+    return results
+
+
+# ─────────────────────────────────────────────
+# 5. Predict a New Student
+# ─────────────────────────────────────────────
+
+def predict_student(model, scaler=None):
+    print("\n" + "="*50)
+    print("PREDICT FOR A NEW STUDENT")
+    print("="*50)
+    print("Enter student details:")
+
+    try:
+        age       = int(input("  Age (15-21): "))
+        studytime = int(input("  Study time (1=<2h, 2=2-5h, 3=5-10h, 4=>10h): "))
+        failures  = int(input("  Past class failures (0-3): "))
+        absences  = int(input("  Number of absences: "))
+        medu      = int(input("  Mother's education (0-4): "))
+        fedu      = int(input("  Father's education (0-4): "))
+        g1        = float(input("  First period grade (0-20): "))
+        g2        = float(input("  Second period grade (0-20): "))
+    except ValueError:
+        print("Invalid input. Using sample student.")
+        age, studytime, failures, absences = 17, 3, 0, 4
+        medu, fedu, g1, g2 = 3, 3, 14.0, 13.0
+
+    data = np.array([[age, studytime, failures, absences, medu, fedu, g1, g2]])
+    prediction = model.predict(data)[0]
+    probability = model.predict_proba(data)[0]
+
+    label = "✅ PASS" if prediction == 1 else "❌ FAIL"
+    print(f"\nPrediction  : {label}")
+    print(f"Pass prob.  : {probability[1]*100:.1f}%")
+    print(f"Fail prob.  : {probability[0]*100:.1f}%")
+
+
+# ─────────────────────────────────────────────
+# Main
+# ─────────────────────────────────────────────
+
+if __name__ == '__main__':
+    df, target = load_data()
+    eda(df, target)
+    X_train, X_test, y_train, y_test, feature_names = preprocess(df, target)
+    results = train_and_evaluate(X_train, X_test, y_train, y_test, feature_names)
+
+    best_model = results['Logistic Regression']['model']
+    predict_student(best_model)
